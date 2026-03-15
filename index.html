@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>NEON CAM</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;touch-action:none;-webkit-user-select:none;user-select:none;font-family:'Orbitron',monospace;}
+  video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;}
+
+  #mainCanvas{position:absolute;top:0;left:0;width:100%;height:100%;display:block;image-rendering:pixelated;}
+
+  /* HUD */
+  #hud{position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:10;}
+  .corner{position:absolute;width:24px;height:24px;border-color:var(--neon);border-style:solid;opacity:0.6;}
+  .tl{top:8px;left:8px;border-width:2px 0 0 2px;}
+  .tr{top:8px;right:8px;border-width:2px 2px 0 0;}
+  .bl{bottom:64px;left:8px;border-width:0 0 2px 2px;}
+  .br{bottom:64px;right:8px;border-width:0 2px 2px 0;}
+  #topInfo{position:absolute;top:12px;left:40px;font-size:9px;line-height:1.8;color:var(--neon);opacity:0.7;}
+  #topRight{position:absolute;top:12px;right:40px;font-size:9px;text-align:right;line-height:1.8;color:var(--neon);opacity:0.7;}
+
+  /* Панель управления */
+  #panel{
+    position:fixed;bottom:0;left:0;width:100%;
+    background:rgba(0,0,0,0.9);border-top:1px solid var(--neon);
+    display:flex;flex-direction:column;gap:0;z-index:20;
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  /* Цветовые пресеты */
+  #colorRow{
+    display:flex;gap:0;overflow-x:auto;padding:6px 8px;
+    scrollbar-width:none;
+  }
+  #colorRow::-webkit-scrollbar{display:none;}
+  .preset{
+    flex-shrink:0;padding:5px 10px;font-size:9px;font-family:'Orbitron';
+    background:transparent;border:1px solid rgba(255,255,255,0.15);
+    cursor:pointer;touch-action:manipulation;letter-spacing:1px;
+    transition:all 0.15s;white-space:nowrap;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .preset.active{border-color:var(--neon) !important;color:#000 !important;background:var(--neon) !important;}
+
+  /* Слайдер яркости/порога */
+  #sliderRow{display:flex;align-items:center;gap:8px;padding:4px 12px 8px;}
+  #sliderRow label{font-size:8px;color:var(--neon);opacity:0.7;white-space:nowrap;min-width:60px;}
+  input[type=range]{
+    flex:1;height:3px;-webkit-appearance:none;appearance:none;
+    background:rgba(255,255,255,0.15);border-radius:2px;outline:none;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+    background:var(--neon);box-shadow:0 0 6px var(--neon);cursor:pointer;
+  }
+  #valDisplay{font-size:9px;color:var(--neon);min-width:24px;text-align:right;}
+</style>
+</head>
+<body>
+
+<video id="video" autoplay playsinline muted></video>
+<canvas id="mainCanvas"></canvas>
+
+<div id="hud">
+  <div class="corner tl"></div>
+  <div class="corner tr"></div>
+  <div class="corner bl"></div>
+  <div class="corner br"></div>
+  <div id="topInfo">
+    NEON CAM v2.0<br>
+    <span id="fpsLabel">FPS: --</span>
+  </div>
+  <div id="topRight">
+    REAR CAM<br>
+    <span id="modeLabel">CYAN</span>
+  </div>
+</div>
+
+<div id="panel">
+  <div id="colorRow">
+    <button class="preset active" onclick="setPreset('cyan')"    style="color:#00fff0;border-color:#00fff0">CYAN</button>
+    <button class="preset"        onclick="setPreset('green')"   style="color:#00ff44;border-color:#00ff44">GREEN</button>
+    <button class="preset"        onclick="setPreset('pink')"    style="color:#ff00cc;border-color:#ff00cc">PINK</button>
+    <button class="preset"        onclick="setPreset('orange')"  style="color:#ff6600;border-color:#ff6600">FIRE</button>
+    <button class="preset"        onclick="setPreset('purple')"  style="color:#cc00ff;border-color:#cc00ff">PURPLE</button>
+    <button class="preset"        onclick="setPreset('white')"   style="color:#ffffff;border-color:#ffffff">WHITE</button>
+    <button class="preset"        onclick="setPreset('rainbow')" style="color:#ff4444;border-color:#ff4444">🌈 RGB</button>
+    <button class="preset"        onclick="setPreset('gold')"    style="color:#ffcc00;border-color:#ffcc00">GOLD</button>
+    <button class="preset"        onclick="setPreset('red')"     style="color:#ff2222;border-color:#ff2222">RED</button>
+    <button class="preset"        onclick="setPreset('matrix')"  style="color:#00ff00;border-color:#00ff00">MATRIX</button>
+  </div>
+  <div id="sliderRow">
+    <label>SENSITIVITY</label>
+    <input type="range" id="thresh" min="5" max="80" value="25" oninput="threshold=+this.value;document.getElementById('valDisplay').textContent=this.value">
+    <span id="valDisplay">25</span>
+  </div>
+</div>
+
+<script>
+const video  = document.getElementById('video');
+const canvas = document.getElementById('mainCanvas');
+const ctx    = canvas.getContext('2d', {willReadFrequently:true});
+const fpsLbl = document.getElementById('fpsLabel');
+const modLbl = document.getElementById('modeLabel');
+
+// Offscreen для чтения пикселей (маленький = быстро)
+const off    = document.createElement('canvas');
+const offCtx = off.getContext('2d', {willReadFrequently:true});
+
+let W=0,H=0,OW=0,OH=0;
+let threshold = 25;
+let currentPreset = 'cyan';
+let rainbowT = 0;
+let fc=0,fpsT=0,fps=0;
+let running = false;
+
+// ── ЦВЕТОВЫЕ ПРЕСЕТЫ ──────────────────────────────────────
+const PRESETS = {
+  cyan:    { r:0,   g:255, b:240, glow:3 },
+  green:   { r:0,   g:255, b:68,  glow:3 },
+  pink:    { r:255, g:0,   b:204, glow:3 },
+  orange:  { r:255, g:102, b:0,   glow:2 },
+  purple:  { r:204, g:0,   b:255, glow:3 },
+  white:   { r:255, g:255, b:255, glow:2 },
+  gold:    { r:255, g:204, b:0,   glow:2 },
+  red:     { r:255, g:34,  b:34,  glow:2 },
+  rainbow: { r:255, g:0,   b:0,   glow:3 },
+  matrix:  { r:0,   g:200, b:0,   glow:4 },
+};
+
+// CSS переменная для HUD цвета
+function setCSSNeon(r,g,b){
+  document.documentElement.style.setProperty('--neon',`rgb(${r},${g},${b})`);
+}
+setCSSNeon(0,255,240);
+
+function setPreset(name){
+  currentPreset=name;
+  const p=PRESETS[name];
+  setCSSNeon(p.r,p.g,p.b);
+  modLbl.textContent=name.toUpperCase();
+  document.querySelectorAll('.preset').forEach(b=>b.classList.remove('active'));
+  event.target.classList.add('active');
+}
+
+// ── КАМЕРА ────────────────────────────────────────────────
+async function startCamera(){
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'environment', width:{ideal:480}, height:{ideal:640}}
+    });
+    video.srcObject=stream;
+    await new Promise(r=>{video.onloadedmetadata=r;});
+    video.play();
+
+    // Размер экрана — на весь дисплей
+    W=window.innerWidth;
+    H=window.innerHeight - document.getElementById('panel').offsetHeight;
+    canvas.width=W; canvas.height=H;
+
+    // Маленький offscreen для обработки — быстрее
+    OW=Math.floor(W/2); OH=Math.floor(H/2);
+    off.width=OW; off.height=OH;
+
+    if(!running){running=true;requestAnimationFrame(loop);}
+  }catch(e){
+    // Если задняя камера недоступна — пробуем фронталку
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({video:true});
+      video.srcObject=stream;
+      await new Promise(r=>{video.onloadedmetadata=r;});
+      video.play();
+      W=window.innerWidth; H=window.innerHeight-document.getElementById('panel').offsetHeight;
+      canvas.width=W;canvas.height=H;
+      OW=Math.floor(W/2);OH=Math.floor(H/2);
+      off.width=OW;off.height=OH;
+      if(!running){running=true;requestAnimationFrame(loop);}
+    }catch(e2){alert('Нет доступа к камере');}
+  }
+}
+
+// ── MAIN LOOP ─────────────────────────────────────────────
+function loop(){
+  requestAnimationFrame(loop);
+  if(video.readyState<2)return;
+
+  fc++;
+  const now=performance.now();
+  if(now-fpsT>=1000){fps=fc;fc=0;fpsT=now;fpsLbl.textContent=`FPS: ${fps}`;}
+
+  rainbowT+=0.03;
+
+  // 1. Рисуем видео на маленький offscreen
+  offCtx.drawImage(video, 0, 0, OW, OH);
+  const src = offCtx.getImageData(0, 0, OW, OH);
+  const sd  = src.data;
+
+  // 2. Sobel edge detection
+  // Результат — яркость рёбер [0..255]
+  const edges = new Uint8Array(OW*OH);
+
+  for(let y=1;y<OH-1;y++){
+    for(let x=1;x<OW-1;x++){
+      const i=(y*OW+x)*4;
+      // Получаем яркость 3x3 соседей
+      function br(ox,oy){
+        const ii=((y+oy)*OW+(x+ox))*4;
+        return 0.299*sd[ii]+0.587*sd[ii+1]+0.114*sd[ii+2];
+      }
+      const gx = -br(-1,-1)+br(1,-1)-2*br(-1,0)+2*br(1,0)-br(-1,1)+br(1,1);
+      const gy = -br(-1,-1)-2*br(0,-1)-br(1,-1)+br(-1,1)+2*br(0,1)+br(1,1);
+      const mag = Math.min(255, Math.sqrt(gx*gx+gy*gy));
+      edges[y*OW+x] = mag > threshold ? mag : 0;
+    }
+  }
+
+  // 3. Рисуем на большой canvas — чёрный фон + неоновые рёбра
+  ctx.fillStyle='#000';
+  ctx.fillRect(0,0,W,H);
+
+  // Создаём imageData для быстрого рисования
+  const out = ctx.createImageData(OW, OH);
+  const od  = out.data;
+
+  const preset = PRESETS[currentPreset];
+
+  for(let i=0;i<OW*OH;i++){
+    const e=edges[i];
+    if(e===0){od[i*4+3]=0;continue;}
+
+    const alpha=Math.min(255, e*2);
+    let r,g,b;
+
+    if(currentPreset==='rainbow'){
+      // Каждый пиксель своего цвета по позиции
+      const x=i%OW, y=Math.floor(i/OW);
+      const h=(x/OW*360+y/OH*180+rainbowT*60)%360;
+      const [rr,gg,bb]=hslToRgb(h/360,1,0.6);
+      r=rr;g=gg;b=bb;
+    } else if(currentPreset==='matrix'){
+      // Matrix — яркость влияет на зелёный
+      const bright=e/255;
+      r=0;g=Math.floor(bright*255);b=0;
+    } else {
+      r=preset.r;g=preset.g;b=preset.b;
+    }
+
+    od[i*4+0]=r;
+    od[i*4+1]=g;
+    od[i*4+2]=b;
+    od[i*4+3]=alpha;
+  }
+
+  // 4. Рисуем edges в нужном масштабе
+  // Сначала в temp canvas
+  const tempC=document.createElement('canvas');
+  tempC.width=OW;tempC.height=OH;
+  const tempCtx=tempC.getContext('2d');
+  tempCtx.putImageData(out,0,0);
+
+  // Размываем для glow эффекта
+  const glowPasses=preset.glow||2;
+
+  // Рисуем несколько слоёв со смещением для glow
+  ctx.save();
+  for(let pass=0;pass<glowPasses;pass++){
+    const spread=(glowPasses-pass)*1.5;
+    ctx.filter=`blur(${spread}px)`;
+    ctx.globalAlpha=pass===glowPasses-1?1:0.4;
+    ctx.drawImage(tempC,0,0,W,H);
+  }
+  ctx.filter='none';
+  ctx.globalAlpha=1;
+  // Финальный чёткий слой
+  ctx.drawImage(tempC,0,0,W,H);
+  ctx.restore();
+}
+
+// ── HSL → RGB ─────────────────────────────────────────────
+function hslToRgb(h,s,l){
+  let r,g,b;
+  if(s===0){r=g=b=l;}
+  else{
+    const hue2rgb=(p,q,t)=>{if(t<0)t+=1;if(t>1)t-=1;if(t<1/6)return p+(q-p)*6*t;if(t<1/2)return q;if(t<2/3)return p+(q-p)*(2/3-t)*6;return p;};
+    const q=l<0.5?l*(1+s):l+s-l*s,p=2*l-q;
+    r=hue2rgb(p,q,h+1/3);g=hue2rgb(p,q,h);b=hue2rgb(p,q,h-1/3);
+  }
+  return[Math.round(r*255),Math.round(g*255),Math.round(b*255)];
+}
+
+// ── СТАРТ ─────────────────────────────────────────────────
+startCamera();
+
+// Обновить размер при повороте
+window.addEventListener('resize',()=>{
+  W=window.innerWidth;
+  H=window.innerHeight-document.getElementById('panel').offsetHeight;
+  canvas.width=W;canvas.height=H;
+  OW=Math.floor(W/2);OH=Math.floor(H/2);
+  off.width=OW;off.height=OH;
+});
+</script>
+</body>
+</html>
